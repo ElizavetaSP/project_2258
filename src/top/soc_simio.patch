@@ -1,0 +1,255 @@
+--- scr1_soc_top.sv
++++ scr1_soc_top.sv
+@@ -165,6 +165,142 @@
+ 
+ endmodule
+ 
++
++
++//------------------------------------------------------------------------------
++// AXI-Lite "simulation IO" slave
++//
++// Implements the same simulation control MMIO map as the *standard* SCR1
++// testbench memory (see SCR1 UM Table 9):
++//   0xF0000000 : Print Character (write lowest byte)
++//   0xF0000100 : External IRQ lines (write)
++//   0xF0000200 : Software IRQ (write bit0)
++//
++// This is *only* to make SDK examples (hello.c / sc_printf, etc.) work in your
++// custom SoC testbench where scr1_memory_tb_axi is not used.
++//------------------------------------------------------------------------------
++module scr1_axil_simio #(
++  parameter logic [31:0] BASE_ADDR = 32'hF000_0000
++)(
++  input  logic        S_AXI_ACLK,
++  input  logic        S_AXI_ARESETN,
++
++  input  logic        S_AXI_AWVALID,
++  output logic        S_AXI_AWREADY,
++  input  logic [31:0] S_AXI_AWADDR,
++  input  logic [2:0]  S_AXI_AWPROT,
++
++  input  logic        S_AXI_WVALID,
++  output logic        S_AXI_WREADY,
++  input  logic [31:0] S_AXI_WDATA,
++  input  logic [3:0]  S_AXI_WSTRB,
++
++  output logic        S_AXI_BVALID,
++  input  logic        S_AXI_BREADY,
++  output logic [1:0]  S_AXI_BRESP,
++
++  input  logic        S_AXI_ARVALID,
++  output logic        S_AXI_ARREADY,
++  input  logic [31:0] S_AXI_ARADDR,
++  input  logic [2:0]  S_AXI_ARPROT,
++
++  output logic        S_AXI_RVALID,
++  input  logic        S_AXI_RREADY,
++  output logic [31:0] S_AXI_RDATA,
++  output logic [1:0]  S_AXI_RRESP,
++
++  output logic [15:0] sim_irq_lines,
++  output logic        sim_soft_irq
++);
++
++  // Single outstanding write/read is enough for SCR1 tests
++  logic        aw_stb, w_stb;
++  logic [31:0] awaddr_q;
++  logic [31:0] wdata_q;
++
++  assign S_AXI_AWREADY = S_AXI_ARESETN && !aw_stb && !S_AXI_BVALID;
++  assign S_AXI_WREADY  = S_AXI_ARESETN && !w_stb  && !S_AXI_BVALID;
++  assign S_AXI_ARREADY = S_AXI_ARESETN && !S_AXI_RVALID;
++
++  always_ff @(posedge S_AXI_ACLK) begin
++    if (!S_AXI_ARESETN) begin
++      aw_stb        <= 1'b0;
++      w_stb         <= 1'b0;
++      awaddr_q      <= 32'b0;
++      wdata_q       <= 32'b0;
++
++      S_AXI_BVALID  <= 1'b0;
++      S_AXI_BRESP   <= 2'b00;
++
++      S_AXI_RVALID  <= 1'b0;
++      S_AXI_RRESP   <= 2'b00;
++      S_AXI_RDATA   <= 32'b0;
++
++      sim_irq_lines <= 16'b0;
++      sim_soft_irq  <= 1'b0;
++    end else begin
++      // -----------------------------
++      // Write channel
++      // -----------------------------
++      if (S_AXI_AWVALID && S_AXI_AWREADY) begin
++        aw_stb   <= 1'b1;
++        awaddr_q <= S_AXI_AWADDR;
++      end
++      if (S_AXI_WVALID && S_AXI_WREADY) begin
++        w_stb   <= 1'b1;
++        wdata_q <= S_AXI_WDATA;
++      end
++
++      // Complete write when both AW and W have been seen
++      if (!S_AXI_BVALID && aw_stb && w_stb) begin
++        unique case (awaddr_q - BASE_ADDR)
++          32'h0000_0000: begin
++`ifndef SYNTHESIS
++            $write("%c", wdata_q[7:0]);
++            $fflush();
++`endif
++          end
++          32'h0000_0100: begin
++            sim_irq_lines <= wdata_q[15:0];
++          end
++          32'h0000_0200: begin
++            sim_soft_irq <= wdata_q[0];
++          end
++          default: begin
++            // ignore
++          end
++        endcase
++
++        S_AXI_BVALID <= 1'b1;
++        S_AXI_BRESP  <= 2'b00; // OKAY
++        aw_stb       <= 1'b0;
++        w_stb        <= 1'b0;
++      end
++
++      if (S_AXI_BVALID && S_AXI_BREADY) begin
++        S_AXI_BVALID <= 1'b0;
++      end
++
++      // -----------------------------
++      // Read channel
++      // -----------------------------
++      if (S_AXI_ARVALID && S_AXI_ARREADY) begin
++        unique case (S_AXI_ARADDR - BASE_ADDR)
++          32'h0000_0100: S_AXI_RDATA <= {16'b0, sim_irq_lines};
++          32'h0000_0200: S_AXI_RDATA <= {31'b0, sim_soft_irq};
++          default:       S_AXI_RDATA <= 32'b0;
++        endcase
++        S_AXI_RRESP  <= 2'b00; // OKAY
++        S_AXI_RVALID <= 1'b1;
++      end
++
++      if (S_AXI_RVALID && S_AXI_RREADY) begin
++        S_AXI_RVALID <= 1'b0;
++      end
++    end
++  end
++
++endmodule
+ //------------------------------------------------------------------------------
+ // SCR1 SoC top
+ //------------------------------------------------------------------------------
+@@ -348,8 +484,16 @@
+   //--------------------------------------------------------------------------
+ `ifdef SCR1_IPIC_EN
+   logic [SCR1_IRQ_LINES_NUM-1:0] irq_lines_cpu;
++  logic        soft_irq_cpu;
++  logic [15:0] sim_irq_lines;
++  logic        sim_soft_irq;
++  assign soft_irq_cpu = soft_irq | sim_soft_irq;
+ `else
+   logic ext_irq_cpu;
++  logic        soft_irq_cpu;
++  logic [15:0] sim_irq_lines;
++  logic        sim_soft_irq;
++  assign soft_irq_cpu = soft_irq | sim_soft_irq;
+ `endif
+ 
+   scr1_top_axi u_cpu (
+@@ -379,7 +523,7 @@
+ `else
+     .ext_irq  (ext_irq_cpu),
+ `endif
+-    .soft_irq (soft_irq),
++    .soft_irq (soft_irq_cpu),
+@@ -497,18 +641,16 @@
+   // Feed SCR1 interrupt input(s)
+ `ifdef SCR1_IPIC_EN
+-  // OR internal IRQs into the first lines (0=UART, 1=GPIO) and pass the rest through.
+-  assign irq_lines_cpu = irq_lines;
+-  generate
+-    if (SCR1_IRQ_LINES_NUM >= 1) begin : g_ipic0
+-      assign irq_lines_cpu[0] = irq_lines[0] | uart_irq;
+-    end
+-    if (SCR1_IRQ_LINES_NUM >= 2) begin : g_ipic1
+-      assign irq_lines_cpu[1] = irq_lines[1] | gpio_irq;
+-    end
+-  endgenerate
++  // OR internal IRQs + sim IRQs into the first lines (0=UART, 1=GPIO)
++  // and pass the rest through.
++  always_comb begin
++    irq_lines_cpu = irq_lines | sim_irq_lines[SCR1_IRQ_LINES_NUM-1:0];
++    if (SCR1_IRQ_LINES_NUM >= 1) irq_lines_cpu[0] = irq_lines[0] | sim_irq_lines[0] | uart_irq;
++    if (SCR1_IRQ_LINES_NUM >= 2) irq_lines_cpu[1] = irq_lines[1] | sim_irq_lines[1] | gpio_irq;
++  end
+ `else
+-  assign ext_irq_cpu = ext_irq | uart_irq | gpio_irq;
++  // Single external IRQ pin + internal IRQs + sim IRQ (bit0)
++  assign ext_irq_cpu = ext_irq | sim_irq_lines[0] | uart_irq | gpio_irq;
+ `endif
+@@ -611,10 +753,10 @@
+-  // AXI-Lite crossbar: 2 masters (imem, dmem) -> 2 slaves (uart, gpio)
++  // AXI-Lite crossbar: 2 masters (imem, dmem) -> 3 slaves (uart, gpio, simio)
+   //--------------------------------------------------------------------------
+   localparam int NM = 2;
+-  localparam int NS = 2;
++  localparam int NS = 3;
+@@ -679,9 +821,11 @@
+   logic [NS-1:0]    M_ARVALID, M_ARREADY, M_RVALID, M_RREADY;
+   logic [NS*2-1:0]  M_BRESP, M_RRESP;
+-
+-  localparam logic [NS*32-1:0] SLAVE_ADDR = { GPIO_BASE, UART_BASE }; // [1]=GPIO, [0]=UART
+-  localparam logic [NS*32-1:0] SLAVE_MASK = { GPIO_MASK, UART_MASK };
++  localparam logic [31:0] SIM_BASE = 32'hF000_0000;
++  localparam logic [31:0] SIM_MASK = 32'hFFFF_F000;
++
++  localparam logic [NS*32-1:0] SLAVE_ADDR = { SIM_BASE, GPIO_BASE, UART_BASE }; // [2]=SIMIO, [1]=GPIO, [0]=UART
++  localparam logic [NS*32-1:0] SLAVE_MASK = { SIM_MASK, GPIO_MASK, UART_MASK };
+@@ -829,6 +973,44 @@
+   axilgpio #(
+@@
+   );
+ 
++
++  //--------------------------------------------------------------------------
++  // Slave 2: Simulation IO @ 0xF000_0000 (sc_printf, IRQ control)
++  //--------------------------------------------------------------------------
++  scr1_axil_simio #(
++    .BASE_ADDR(SIM_BASE)
++  ) u_simio (
++    .S_AXI_ACLK   (clk),
++    .S_AXI_ARESETN(axil_resetn),
++
++    .S_AXI_AWVALID(M_AWVALID[2]),
++    .S_AXI_AWREADY(M_AWREADY[2]),
++    .S_AXI_AWADDR (M_AWADDR[2*32 +: 32]),
++    .S_AXI_AWPROT (M_AWPROT[2*3  +: 3]),
++
++    .S_AXI_WVALID (M_WVALID[2]),
++    .S_AXI_WREADY(M_WREADY[2]),
++    .S_AXI_WDATA  (M_WDATA[2*32 +: 32]),
++    .S_AXI_WSTRB  (M_WSTRB[2*4  +: 4]),
++
++    .S_AXI_BVALID (M_BVALID[2]),
++    .S_AXI_BREADY(M_BREADY[2]),
++    .S_AXI_BRESP  (M_BRESP[2*2  +: 2]),
++
++    .S_AXI_ARVALID(M_ARVALID[2]),
++    .S_AXI_ARREADY(M_ARREADY[2]),
++    .S_AXI_ARADDR (M_ARADDR[2*32 +: 32]),
++    .S_AXI_ARPROT (M_ARPROT[2*3  +: 3]),
++
++    .S_AXI_RVALID (M_RVALID[2]),
++    .S_AXI_RREADY(M_RREADY[2]),
++    .S_AXI_RDATA  (M_RDATA[2*32 +: 32]),
++    .S_AXI_RRESP  (M_RRESP[2*2  +: 2]),
++
++    .sim_irq_lines(sim_irq_lines),
++    .sim_soft_irq (sim_soft_irq)
++  );
++
+ endmodule

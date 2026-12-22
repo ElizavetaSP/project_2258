@@ -237,6 +237,9 @@ my_test: | $(bld_dir)
 usb_cdc_test: | $(bld_dir)
 	$(MAKE) -C $(tst_dir)/usb_cdc EXT_CFLAGS="$(EXT_CFLAGS)" ARCH=$(ARCH)
 
+eth_test: | $(bld_dir)
+	$(MAKE) -C $(tst_dir)/eth_mac EXT_CFLAGS="$(EXT_CFLAGS)" ARCH=$(ARCH)
+
 clean_hex: | $(bld_dir)
 	$(RM) $(bld_dir)/*.hex
 

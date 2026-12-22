@@ -19,3 +19,17 @@ third_party/wb2axip/rtl/addrdecode.v
 third_party/wbuart32/rtl/rxuart.v
 third_party/wbuart32/rtl/txuart.v
 third_party/wbuart32/rtl/ufifo.v
+third_party/verilog-ethernet/rtl/lfsr.v
+third_party/verilog-ethernet/rtl/sync_reset.v
+third_party/verilog-ethernet/rtl/axis_adapter.v
+third_party/verilog-ethernet/rtl/axis_async_fifo.v
+third_party/verilog-ethernet/rtl/axis_async_fifo_adapter.v
+third_party/verilog-ethernet/rtl/ssio_sdr_in.v
+third_party/verilog-ethernet/rtl/ssio_sdr_out.v
+third_party/verilog-ethernet/rtl/mii_phy_if.v
+third_party/verilog-ethernet/rtl/axis_gmii_rx.v
+third_party/verilog-ethernet/rtl/axis_gmii_tx.v
+third_party/verilog-ethernet/rtl/eth_mac_1g.v
+third_party/verilog-ethernet/rtl/eth_mac_mii.v
+third_party/verilog-ethernet/rtl/eth_mac_mii_fifo.v
+eth/scr1_eth_axi.sv

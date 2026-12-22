@@ -180,6 +180,7 @@ logic        uart_rts_n;
 logic [4:0]  gpio_i;
 logic [29:0] gpio_o;
 logic        uart_irq_o;
+logic        eth_irq_o;
 logic        gpio_irq_o;
 logic        usb_irq_o;
 string       soc_fw_hex;
@@ -654,6 +655,8 @@ scr1_soc_top #(
     .GPIO_MASK          (32'hFFFF_FFE0),
     .USB_BASE           (32'h4000_2000),
     .USB_MASK           (32'hFFFF_FF00),
+    .ETH_BASE           (32'h4000_3000),
+    .ETH_MASK           (32'hFFFF_FF00),
     .GPIO_NOUT          (30),
     .GPIO_NIN           (5)
 ) i_top (
@@ -685,6 +688,7 @@ scr1_soc_top #(
     .uart_irq_o         (uart_irq_o),
     .gpio_irq_o         (gpio_irq_o),
     .usb_irq_o          (usb_irq_o),
+    .eth_irq_o          (eth_irq_o),
 
 `ifdef SCR1_DBG_EN
     .trst_n             (trst_n),
@@ -709,7 +713,16 @@ scr1_soc_top #(
     .usb_rx_data_i               (8'd0),
     .usb_tx_valid_o              (),
     .usb_tx_data_o               (),
-    .usb_tx_ready_i              (1'b1)
+    .usb_tx_ready_i              (1'b1),
+    
+    .mii_rx_clk                  (1'b0),
+    .mii_rxd                     (4'd0),
+    .mii_rx_dv                   (1'b0),
+    .mii_rx_er                   (1'b0),
+    .mii_tx_clk                  (1'b0),
+    .mii_txd                     (),
+    .mii_tx_en                   (),
+    .mii_tx_er                   ()
 );
 `endif
 

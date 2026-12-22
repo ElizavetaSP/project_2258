@@ -299,7 +299,9 @@ module scr1_soc_top #(
   parameter logic [31:0] GPIO_BASE = 32'h4000_0020,
   parameter logic [31:0] GPIO_MASK = 32'hFFFF_FFE0, // 32 bytes
   parameter logic [31:0] USB_BASE  = 32'h4000_2000,
-  parameter logic [31:0] USB_MASK  = 32'hFFFF_FF00  // 256 bytes
+  parameter logic [31:0] USB_MASK  = 32'hFFFF_FF00,  // 256 bytes
+  parameter logic [31:0] ETH_BASE  = 32'h4000_3000,
+  parameter logic [31:0] ETH_MASK  = 32'hFFFF_FF00  // 256 bytes
 )(
   // Control (same as scr1_top_axi)
   input   logic                                   pwrup_rst_n,
@@ -332,6 +334,7 @@ module scr1_soc_top #(
   output  logic                                   uart_irq_o,
   output  logic                                   gpio_irq_o,
   output  logic                                   usb_irq_o,
+  output  logic                                   eth_irq_o,
 
 `ifdef SCR1_DBG_EN
   // JTAG
@@ -360,7 +363,17 @@ module scr1_soc_top #(
   input   logic [7:0]                             usb_rx_data_i,
   output  logic                                   usb_tx_valid_o,
   output  logic [7:0]                             usb_tx_data_o,
-  input   logic                                   usb_tx_ready_i
+  input   logic                                   usb_tx_ready_i,
+  
+  // Ethernet pins (100 Mbps)
+  input   logic                                   mii_rx_clk,
+  input   logic [3:0]                             mii_rxd,
+  input   logic                                   mii_rx_dv,
+  input   logic                                   mii_rx_er,
+  input   logic                                   mii_tx_clk,
+  output  logic [3:0]                             mii_txd,
+  output  logic                                   mii_tx_en,
+  output  logic                                   mii_tx_er
 );
 
   //--------------------------------------------------------------------------
@@ -480,7 +493,8 @@ module scr1_soc_top #(
 `else
   logic ext_irq_cpu;
 `endif
-
+  
+  logic        soft_irq_cpu;
   scr1_top_axi u_cpu (
     // Control
     .pwrup_rst_n(pwrup_rst_n),
@@ -617,12 +631,11 @@ module scr1_soc_top #(
   // Peripherals interrupts
   //--------------------------------------------------------------------------
   logic uart_rx_int, uart_tx_int, uart_rxfifo_int, uart_txfifo_int;
-  logic uart_irq, gpio_irq, usb_irq;
+  logic uart_irq, gpio_irq, usb_irq, eth_irq;
 
   // Simulation IO IRQ sources (for sc_printf / sim control)
   logic [15:0] sim_irq_lines;
   logic        sim_soft_irq;
-  logic        soft_irq_cpu;
 
   assign soft_irq_cpu = soft_irq | sim_soft_irq;
 
@@ -631,6 +644,7 @@ module scr1_soc_top #(
 
   assign gpio_irq_o = gpio_irq;
   assign usb_irq_o  = usb_irq;
+  assign eth_irq_o  = eth_irq;
 
   // Feed SCR1 interrupt input(s)
 `ifdef SCR1_IPIC_EN
@@ -647,10 +661,11 @@ module scr1_soc_top #(
     if (SCR1_IRQ_LINES_NUM >= 1) irq_lines_cpu[0] = irq_lines[0] | sim_irq_lines[0] | uart_irq;
     if (SCR1_IRQ_LINES_NUM >= 2) irq_lines_cpu[1] = irq_lines[1] | sim_irq_lines[1] | gpio_irq;
     if (SCR1_IRQ_LINES_NUM >= 3) irq_lines_cpu[2] = irq_lines[2] | sim_irq_lines[2] | usb_irq;
+    if (SCR1_IRQ_LINES_NUM >= 4) irq_lines_cpu[3] = irq_lines[3] | sim_irq_lines[3] | eth_irq;
   end
 `else
   // Single external IRQ pin + internal IRQs + sim IRQ (bit0)
-  assign ext_irq_cpu = ext_irq | sim_irq_lines[0] | uart_irq | gpio_irq | usb_irq;
+  assign ext_irq_cpu = ext_irq | sim_irq_lines[0] | uart_irq | gpio_irq | usb_irq | eth_irq;
 `endif
 
   //--------------------------------------------------------------------------
@@ -753,10 +768,10 @@ module scr1_soc_top #(
   );
 
   //--------------------------------------------------------------------------
-  // AXI-Lite crossbar: 2 masters -> 4 slaves
+  // AXI-Lite crossbar: 2 masters -> 5 slaves
   //--------------------------------------------------------------------------
   localparam int NM = 2;
-  localparam int NS = 4;
+  localparam int NS = 5;
 
   logic [NM-1:0]    S_AWVALID, S_AWREADY, S_WVALID, S_WREADY, S_BVALID, S_BREADY;
   logic [NM-1:0]    S_ARVALID, S_ARREADY, S_RVALID, S_RREADY;
@@ -825,8 +840,8 @@ module scr1_soc_top #(
   localparam logic [31:0] SIM_BASE = 32'hF000_0000;
   localparam logic [31:0] SIM_MASK = 32'hFFFF_F000;
 
-  localparam logic [NS*32-1:0] SLAVE_ADDR = { SIM_BASE, USB_BASE, GPIO_BASE, UART_BASE };
-  localparam logic [NS*32-1:0] SLAVE_MASK = { SIM_MASK, USB_MASK, GPIO_MASK, UART_MASK };
+  localparam logic [NS*32-1:0] SLAVE_ADDR = { ETH_BASE, SIM_BASE, USB_BASE, GPIO_BASE, UART_BASE };
+  localparam logic [NS*32-1:0] SLAVE_MASK = { ETH_MASK, SIM_MASK, USB_MASK, GPIO_MASK, UART_MASK };
 
   scr1_axil_crossbar #(
     .C_AXI_DATA_WIDTH(32),
@@ -1047,6 +1062,45 @@ module scr1_soc_top #(
 
     .sim_irq_lines(sim_irq_lines),
     .sim_soft_irq (sim_soft_irq)
+  );
+
+  //--------------------------------------------------------------------------
+  // Slave 4: Ethernet MAC 100 Mbps (MII) @ ETH_BASE
+  //--------------------------------------------------------------------------
+  scr1_eth_axi #(
+    .TX_FIFO_DEPTH(4096),
+    .RX_FIFO_DEPTH(4096)
+  ) u_eth (
+    .S_AXI_ACLK   (clk),
+    .S_AXI_ARESETN(axil_resetn),
+    .S_AXI_AWADDR (M_AWADDR[4*32 +: 32]),
+    .S_AXI_AWPROT (M_AWPROT[4*3  +: 3]),
+    .S_AXI_AWVALID(M_AWVALID[4]),
+    .S_AXI_AWREADY(M_AWREADY[4]),
+    .S_AXI_WDATA  (M_WDATA[4*32 +: 32]),
+    .S_AXI_WSTRB  (M_WSTRB[4*4  +: 4]),
+    .S_AXI_WVALID (M_WVALID[4]),
+    .S_AXI_WREADY (M_WREADY[4]),
+    .S_AXI_BRESP  (M_BRESP[4*2  +: 2]),
+    .S_AXI_BVALID (M_BVALID[4]),
+    .S_AXI_BREADY (M_BREADY[4]),
+    .S_AXI_ARADDR (M_ARADDR[4*32 +: 32]),
+    .S_AXI_ARPROT (M_ARPROT[4*3  +: 3]),
+    .S_AXI_ARVALID(M_ARVALID[4]),
+    .S_AXI_ARREADY(M_ARREADY[4]),
+    .S_AXI_RDATA  (M_RDATA[4*32 +: 32]),
+    .S_AXI_RRESP  (M_RRESP[4*2  +: 2]),
+    .S_AXI_RVALID (M_RVALID[4]),
+    .S_AXI_RREADY (M_RREADY[4]),
+    .mii_rx_clk   (mii_rx_clk),
+    .mii_rxd      (mii_rxd),
+    .mii_rx_dv    (mii_rx_dv),
+    .mii_rx_er    (mii_rx_er),
+    .mii_tx_clk   (mii_tx_clk),
+    .mii_txd      (mii_txd),
+    .mii_tx_en    (mii_tx_en),
+    .mii_tx_er    (mii_tx_er),
+    .eth_irq_o    (eth_irq)
   );
 
 endmodule
